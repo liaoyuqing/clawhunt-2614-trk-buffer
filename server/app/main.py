@@ -10,7 +10,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from .db import Base, create_engine_from_url, create_session_factory
-from .dedup import DedupStore, RedisSetDedupStore, build_redis_client
+from .dedup import DedupStore, RedisZSetDedupStore, build_redis_client
 from .models import TrackingEvent
 from .schemas import EventBatch, EventListResponse, IngestResponse, StoredEvent
 from .service import ingest_events
@@ -78,5 +78,5 @@ def build_app_from_env() -> FastAPI:
 
     settings = load_settings()
     engine = create_engine_from_url(settings.database_url)
-    dedup_store = RedisSetDedupStore(build_redis_client(settings.redis_url))
+    dedup_store = RedisZSetDedupStore(build_redis_client(settings.redis_url))
     return create_app(engine=engine, dedup_store=dedup_store, create_tables=settings.create_tables)

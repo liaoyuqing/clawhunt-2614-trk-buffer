@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
 from app.db import Base
-from app.dedup import InMemoryDedupStore, RedisSetDedupStore, build_redis_client
+from app.dedup import InMemoryDedupStore, RedisZSetDedupStore, build_redis_client
 from app.main import create_app
 
 
@@ -64,7 +64,7 @@ def dedup_store(clock):
         return
     client = build_redis_client(url)
     prefix = "trk:test:" + uuid.uuid4().hex[:10] + ":"
-    store = RedisSetDedupStore(client, prefix=prefix, clock=clock.now_ms)
+    store = RedisZSetDedupStore(client, prefix=prefix, clock=clock.now_ms)
     try:
         yield store
     finally:

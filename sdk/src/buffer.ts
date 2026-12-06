@@ -1,6 +1,7 @@
 import type { KeyValueStorage, QueuedEvent } from "./types.js";
 
 export const QUEUE_KEY = "trk_queue";
+export const DROPPED_KEY = "trk_dropped";
 export const MAX_BUFFER_SIZE = 500;
 
 export interface PersistedQueue {
@@ -28,10 +29,11 @@ export class EventBuffer {
   ) {}
 
   load(): number {
+    const persistedDropped = this.readDroppedCounter();
     const raw = this.storage.getItem(this.storageKey);
     if (raw === null) {
       this.events = [];
-      this.dropped = 0;
+      this.dropped = persistedDropped;
       return 0;
     }
     let parsed: unknown;
@@ -39,21 +41,31 @@ export class EventBuffer {
       parsed = JSON.parse(raw);
     } catch {
       this.events = [];
-      this.dropped = 0;
+      this.dropped = persistedDropped;
       this.storage.removeItem(this.storageKey);
       return 0;
     }
     if (Array.isArray(parsed)) {
       const restored = parsed.filter(isQueuedEvent);
       this.events = restored.slice(-this.maxSize);
-      this.dropped = 0;
+      this.dropped = persistedDropped;
     } else {
       const record = parsed as Partial<PersistedQueue>;
       const restored = Array.isArray(record.events) ? record.events.filter(isQueuedEvent) : [];
       this.events = restored.slice(-this.maxSize);
-      this.dropped = typeof record.dropped === "number" && Number.isFinite(record.dropped) ? record.dropped : 0;
+      const fromEnvelope = typeof record.dropped === "number" && Number.isFinite(record.dropped) ? record.dropped : 0;
+      this.dropped = Math.max(persistedDropped, fromEnvelope);
     }
     return this.events.length;
+  }
+
+  private readDroppedCounter(): number {
+    const raw = this.storage.getItem(DROPPED_KEY);
+    if (raw === null) {
+      return 0;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   }
 
   add(events: QueuedEvent[]): number {
@@ -94,6 +106,9 @@ export class EventBuffer {
   persist(): void {
     const payload: PersistedQueue = { v: 1, dropped: this.dropped, events: this.events };
     this.storage.setItem(this.storageKey, JSON.stringify(payload));
+    // The counter lives in its own key so it survives a corrupted or cleared queue
+    // envelope and keeps accumulating across app restarts.
+    this.storage.setItem(DROPPED_KEY, String(this.dropped));
   }
 
   get size(): number {

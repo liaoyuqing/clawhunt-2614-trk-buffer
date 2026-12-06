@@ -1,0 +1,15 @@
+============================= test session starts =============================
+collecting ... collected 3 items
+
+tests/test_redis_store.py::test_markers_live_in_one_sorted_set_with_a_window_ttl PASSED [ 33%]
+tests/test_redis_store.py::test_sliding_window_dedupes_until_24h_then_accepts_again PASSED [ 66%]
+tests/test_redis_store.py::test_api_stores_one_row_while_the_window_is_open PASSED [100%]
+
+============================== warnings summary ===============================
+C:\Users\Administrator\.venvs\hf-bgm\Lib\site-packages\starlette\testclient.py:40
+  C:\Users\Administrator\.venvs\hf-bgm\Lib\site-packages\starlette\testclient.py:40: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 3 passed, 1 warning in 4.47s =========================
+

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EventBuffer, MAX_BUFFER_SIZE, QUEUE_KEY } from "../src/buffer.js";
+import { DROPPED_KEY, EventBuffer, MAX_BUFFER_SIZE, QUEUE_KEY } from "../src/buffer.js";
 import { MemoryStorage } from "../src/storage.js";
 import { makeEvent } from "./helpers.js";
 
@@ -53,12 +53,40 @@ describe("EventBuffer", () => {
   it("restores queue contents and the dropped counter after a restart", () => {
     const storage = new MemoryStorage();
     seedBuffer(500, storage).add([makeEvent(500)]);
+    expect(storage.getItem(DROPPED_KEY)).toBe("1");
     const restored = new EventBuffer(storage);
     expect(restored.load()).toBe(500);
     expect(restored.size).toBe(500);
     expect(restored.droppedCount).toBe(1);
     expect(restored.eventIds[0]).toBe("seed-0001");
     expect(restored.eventIds[499]).toBe("seed-0500");
+  });
+
+  it("keeps accumulating the dropped counter across restarts", () => {
+    const storage = new MemoryStorage();
+    seedBuffer(MAX_BUFFER_SIZE, storage).add([makeEvent(500)]);
+    const restored = new EventBuffer(storage);
+    restored.load();
+    restored.add([makeEvent(501), makeEvent(502)]);
+    expect(restored.droppedCount).toBe(3);
+    expect(storage.getItem(DROPPED_KEY)).toBe("3");
+
+    const again = new EventBuffer(storage);
+    again.load();
+    expect(again.droppedCount).toBe(3);
+    again.add([makeEvent(503)]);
+    expect(again.droppedCount).toBe(4);
+    expect(again.size).toBe(MAX_BUFFER_SIZE);
+  });
+
+  it("survives a corrupted queue envelope without losing the dropped counter", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(DROPPED_KEY, "7");
+    storage.setItem(QUEUE_KEY, "{not json");
+    const buffer = new EventBuffer(storage);
+    expect(buffer.load()).toBe(0);
+    expect(buffer.size).toBe(0);
+    expect(buffer.droppedCount).toBe(7);
   });
 
   it("removes acknowledged events and persists the new queue", () => {

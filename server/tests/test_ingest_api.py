@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.dedup import RedisSetDedupStore
+from app.dedup import RedisZSetDedupStore
 
 
 def make_event(event_id: str, index: int = 0, name: str = "page_view") -> dict:
@@ -93,9 +93,9 @@ def test_list_endpoint_reports_total(client) -> None:
 
 
 def test_redis_backend_is_in_use_when_configured(client, dedup_store) -> None:
-    if not isinstance(dedup_store, RedisSetDedupStore):
+    if not isinstance(dedup_store, RedisZSetDedupStore):
         return
     post_batch(client, [make_event("redis-1")])
-    keys = list(dedup_store._client.scan_iter(match=dedup_store._prefix + "*"))
-    assert keys, "expected at least one dedupe bucket key in Redis"
-    assert any(dedup_store._client.sismember(key, "redis-1") for key in keys)
+    keys = list(dedup_store.client.scan_iter(match=dedup_store.key))
+    assert keys, "expected the shared dedupe sorted set in Redis"
+    assert dedup_store.client.zscore(dedup_store.key, "redis-1") is not None

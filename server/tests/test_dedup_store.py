@@ -18,7 +18,9 @@ def test_window_expiry_allows_the_same_id_again(dedup_store, clock) -> None:
     assert dedup_store.check_and_mark("evt-window") is True
     clock.advance(23 * 60 * 60 * 1000)
     assert dedup_store.check_and_mark("evt-window") is False
-    clock.advance(2 * 60 * 60 * 1000)
+    clock.advance(60 * 60 * 1000)
+    assert dedup_store.check_and_mark("evt-window") is False
+    clock.advance(60 * 60 * 1000)
     assert dedup_store.check_and_mark("evt-window") is True
 
 

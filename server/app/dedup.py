@@ -7,8 +7,9 @@ from typing import Callable, Protocol
 from redis import Redis
 
 WINDOW_SECONDS = 24 * 60 * 60
-BUCKET_SECONDS = 60 * 60
+KEY_TTL_SECONDS = WINDOW_SECONDS + 60 * 60
 KEY_PREFIX = "trk:dedup:"
+KEY_SUFFIX = "z"
 
 Clock = Callable[[], int]
 
@@ -24,7 +25,11 @@ class DedupStore(Protocol):
 
 
 class InMemoryDedupStore:
-    """Offline stand-in with the same window semantics, used by unit tests and local demos."""
+    """Offline stand-in with the same window semantics, used by unit tests and local demos.
+
+    Only a test double: production uses the Redis-backed store so the window is shared
+    by every API process.
+    """
 
     def __init__(self, clock: Clock = current_time_ms, window_seconds: int = WINDOW_SECONDS) -> None:
         self._clock = clock
@@ -36,9 +41,9 @@ class InMemoryDedupStore:
         now = self._clock()
         with self._lock:
             if len(self._seen) > 10_000:
-                self._seen = {key: expiry for key, expiry in self._seen.items() if expiry > now}
+                self._seen = {key: expiry for key, expiry in self._seen.items() if expiry >= now}
             expiry = self._seen.get(event_id)
-            if expiry is not None and expiry > now:
+            if expiry is not None and expiry >= now:
                 return False
             self._seen[event_id] = now + self._window_ms
             return True
@@ -47,12 +52,14 @@ class InMemoryDedupStore:
         return len(self._seen)
 
 
-class RedisSetDedupStore:
-    """Dedupe backed by Redis SETs, one set per UTC hour bucket, 24h sliding window.
+class RedisZSetDedupStore:
+    """Dedupe backed by one Redis sorted set that holds a real 24h sliding window.
 
-    SADD is atomic, so concurrent identical event_ids cannot both be stored. Each
-    bucket key is kept for 25 hours so a retry that crosses an hour boundary is still
-    recognised, and a duplicate after the window is accepted again.
+    ZADD with NX is atomic, so concurrent writers of the same event_id cannot both
+    win. The score of a member is the instant it stops being a duplicate; pruning
+    with ZREMRANGEBYSCORE -inf (now) drops only the members whose window has strictly
+    passed. A report at exactly the 24h boundary is therefore still a duplicate, and
+    the first report after that boundary is stored again.
     """
 
     def __init__(
@@ -61,36 +68,32 @@ class RedisSetDedupStore:
         *,
         prefix: str = KEY_PREFIX,
         window_seconds: int = WINDOW_SECONDS,
+        ttl_seconds: int = KEY_TTL_SECONDS,
         clock: Clock = current_time_ms,
     ) -> None:
         self._client = client
-        self._prefix = prefix
-        self._window_seconds = window_seconds
+        self._key = prefix + KEY_SUFFIX
+        self._window_ms = window_seconds * 1000
+        self._ttl_seconds = ttl_seconds
         self._clock = clock
 
-    def bucket_key(self, ms: int) -> str:
-        return f"{self._prefix}{int(ms // (BUCKET_SECONDS * 1000))}"
+    @property
+    def key(self) -> str:
+        return self._key
 
-    def buckets_to_scan(self, ms: int) -> list[str]:
-        return [self.bucket_key(ms - index * BUCKET_SECONDS * 1000) for index in range(1, 25)]
+    @property
+    def client(self) -> Redis:
+        return self._client
 
     def check_and_mark(self, event_id: str) -> bool:
         now = self._clock()
-        current = self.bucket_key(now)
-        added = int(self._client.sadd(current, event_id))
-        self._client.expire(current, self._window_seconds + BUCKET_SECONDS)
-        if added == 0:
-            return False
-        pipeline = self._client.pipeline(transaction=False)
-        for key in self.buckets_to_scan(now):
-            pipeline.sismember(key, event_id)
-        if any(pipeline.execute()):
-            # The marker just written belongs to a duplicate whose original marker lives
-            # in an older bucket; remove it so a duplicate attempt cannot slide the
-            # 24h window forward.
-            self._client.srem(current, event_id)
-            return False
-        return True
+        expiry = now + self._window_ms
+        pipeline = self._client.pipeline(transaction=True)
+        pipeline.zremrangebyscore(self._key, "-inf", "(" + str(now))
+        pipeline.zadd(self._key, {event_id: expiry}, nx=True)
+        pipeline.expire(self._key, self._ttl_seconds)
+        results = pipeline.execute()
+        return bool(results[1])
 
 
 def build_redis_client(redis_url: str) -> Redis:

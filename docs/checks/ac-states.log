@@ -2,8 +2,9 @@ AC|检查项|期望|实测|证据
 AC1|断网恢复后全部事件只送达一次|20 个事件在恢复后仅成功入库一次、缓冲清零|失败 4 次（0/2/6/14 秒），恢复后第 5 次成功；唯一 event_id 20 个；queue 事件 0|sdk/tests/exactly-once.test.ts；docs/checks/sdk-test.log
 AC1|响应丢失后重试不产生重复入库|服务端按 event_id 去重，stored 等于唯一事件数|相同批次重放：accepted=3, stored=0, duplicates=3；库中 3 行|server/tests/test_ingest_api.py::test_replayed_batch_is_accepted_but_stored_once；docs/checks/server-test-pg-redis.log
 AC2|缓冲上限 500 条|第 501 条丢弃最旧、dropped 计数加一|size=500, dropped=1, 队首 seed-0001；连进 3 条后 dropped=3、队首 seed-0003|sdk/tests/buffer.test.ts；docs/checks/sdk-test.log
-AC2|dropped 计数持久化|重启后 dropped 不丢|新实例读取 trk_queue 后 dropped=1|sdk/tests/buffer.test.ts、sdk/tests/tracker.test.ts；docs/checks/sdk-test.log
+AC2|dropped 计数落 trk_dropped 并跨重启累加|新实例读回计数，继续溢出继续累加|trk_dropped=1；重启 add 两条后 dropped=3、trk_dropped=3；再重启读回 3，再溢出变 4|sdk/tests/buffer.test.ts、sdk/tests/tracker.test.ts；docs/checks/sdk-test.log
 AC3|退避序列 2/4/8/16/32/60 秒|失败尝试间隔严格匹配序列，之后保持 60 秒|尝试时刻 0/2000/6000/14000/30000/62000/122000 毫秒|sdk/tests/tracker.test.ts；sdk/tests/backoff.test.ts；docs/checks/sdk-test.log
 AC3|429 遵守 Retry-After|按响应头等待而不是退避步长|Retry-After: 7 时下一次尝试在 7000 毫秒；无该头时回落到 2000 毫秒|sdk/tests/tracker.test.ts；docs/checks/sdk-test.log
-AC4|同一 event_id 只入库一次|重复批 accepted 计数、入库不增加|accepted=3, stored=0, duplicates=3；库中仍为 3 行|server/tests/test_ingest_api.py；docs/checks/server-test-offline.log
-AC4|Redis 集合与 24 小时窗口|键为集合、TTL 不超过 25 小时，窗口后重新接收|type=set；TTL>0 且 <=90000；23 小时判重、25 小时接收|server/tests/test_redis_store.py；docs/checks/server-test-pg-redis.log
+AC4|同一 event_id 只入库一次|重复批 accepted 计数、入库不增加|accepted=3, stored=0, duplicates=3；库中仍为 3 行|server/tests/test_ingest_api.py；docs/checks/server-test-pg-redis.log
+AC4|单 ZSET 24 小时滑窗|键为 zset，成员分值为首次时间+24 小时，TTL<=90000 秒|type=zset；score=首次+86400000；0<TTL<=90000|server/tests/test_redis_store.py::test_markers_live_in_one_sorted_set_with_a_window_ttl；docs/checks/server-test-redis-window.log
+AC4|滑窗边界与入库行数|H0 入库、H23/H24 重复、H25 重新入库；前三次 1 行|H0 stored=1；H23 stored=0 duplicates=1；H24 stored=0 duplicates=1 且 total=1；H25 stored=1 且 total=2|server/tests/test_redis_store.py::test_api_stores_one_row_while_the_window_is_open、test_sliding_window_dedupes_until_24h_then_accepts_again；docs/checks/server-test-redis-window.log

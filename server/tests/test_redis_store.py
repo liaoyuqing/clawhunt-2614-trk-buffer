@@ -5,19 +5,21 @@ import uuid
 
 import pytest
 
-from app.dedup import BUCKET_SECONDS, WINDOW_SECONDS, RedisSetDedupStore, build_redis_client
+from app.dedup import KEY_TTL_SECONDS, WINDOW_SECONDS, RedisZSetDedupStore, build_redis_client
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("TRACK_REDIS_URL", "").strip(),
     reason="TRACK_REDIS_URL is not set; the real Redis dedupe tests are skipped",
 )
 
+HOUR_MS = 60 * 60 * 1000
+
 
 @pytest.fixture
 def redis_store(clock):
     client = build_redis_client(os.environ["TRACK_REDIS_URL"])
     prefix = "trk:test:" + uuid.uuid4().hex[:10] + ":"
-    store = RedisSetDedupStore(client, prefix=prefix, clock=clock.now_ms)
+    store = RedisZSetDedupStore(client, prefix=prefix, clock=clock.now_ms)
     try:
         yield store
     finally:
@@ -25,27 +27,48 @@ def redis_store(clock):
             client.delete(key)
 
 
-def test_markers_live_in_redis_sets_with_a_window_ttl(redis_store, clock) -> None:
-    assert redis_store.check_and_mark("redis-set-1") is True
-    key = redis_store.bucket_key(clock.now_ms())
-    client = redis_store._client
-    assert client.type(key) == "set"
-    assert client.sismember(key, "redis-set-1")
+def test_markers_live_in_one_sorted_set_with_a_window_ttl(redis_store, clock) -> None:
+    first_seen = clock.now_ms()
+    assert redis_store.check_and_mark("redis-zset-1") is True
+    client = redis_store.client
+    key = redis_store.key
+    assert client.type(key) == "zset"
+    score = client.zscore(key, "redis-zset-1")
+    assert score == first_seen + WINDOW_SECONDS * 1000
     ttl = client.ttl(key)
-    assert 0 < ttl <= WINDOW_SECONDS + BUCKET_SECONDS
+    assert 0 < ttl <= KEY_TTL_SECONDS
 
 
-def test_retry_crossing_an_hour_boundary_is_still_a_duplicate(redis_store, clock) -> None:
-    assert redis_store.check_and_mark("redis-hour") is True
-    clock.advance(59 * 60 * 1000)
-    assert redis_store.check_and_mark("redis-hour") is False
-    clock.advance(2 * 60 * 1000)
-    assert redis_store.check_and_mark("redis-hour") is False
+def test_sliding_window_dedupes_until_24h_then_accepts_again(redis_store, clock) -> None:
+    assert redis_store.check_and_mark("redis-window") is True
+    clock.advance(23 * HOUR_MS)
+    assert redis_store.check_and_mark("redis-window") is False
+    clock.advance(HOUR_MS)
+    assert redis_store.check_and_mark("redis-window") is False
+    assert redis_store.client.zcard(redis_store.key) == 1
+    clock.advance(HOUR_MS)
+    assert redis_store.check_and_mark("redis-window") is True
+    assert redis_store.client.zcard(redis_store.key) == 1
 
 
-def test_bucket_names_are_hourly(redis_store, clock) -> None:
-    first = redis_store.bucket_key(clock.now_ms())
-    clock.advance(60 * 60 * 1000)
-    second = redis_store.bucket_key(clock.now_ms())
-    assert first != second
-    assert first.endswith(str(int(1_700_000_000_000 // (BUCKET_SECONDS * 1000))))
+def test_api_stores_one_row_while_the_window_is_open(client, clock) -> None:
+    def post() -> dict:
+        response = client.post("/api/v1/track/events", json={"events": [{"event_id": "window-api", "name": "page_view", "ts": 1_700_000_000_000, "props": {}}]})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def total() -> int:
+        return client.get("/api/v1/track/events", params={"limit": 10}).json()["total"]
+
+    assert post()["stored"] == 1
+    clock.advance(23 * HOUR_MS)
+    at_23h = post()
+    assert (at_23h["stored"], at_23h["duplicates"]) == (0, 1)
+    clock.advance(HOUR_MS)
+    at_24h = post()
+    assert (at_24h["stored"], at_24h["duplicates"]) == (0, 1)
+    assert total() == 1
+    clock.advance(HOUR_MS)
+    after_window = post()
+    assert (after_window["stored"], after_window["duplicates"]) == (1, 0)
+    assert total() == 2
